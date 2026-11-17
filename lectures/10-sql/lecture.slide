@@ -1,0 +1,374 @@
+database/sql
+Лекция 10
+
+Максим Иванов
+
+* SQL и NoSQL
+
+- *SQL-базы*. Данные обычно хранятся в таблицах. На SQL можно выбрать строки, изменить их или связать несколько таблиц. Примеры: PostgreSQL, MySQL, SQLite.
+- *NoSQL-базы*. У них могут быть разные модели данных и способы запроса. Redis работает с ключами и значениями, MongoDB хранит документы.
+
+* Способы работы с базами данных
+
+- `database/sql` — общий интерфейс Go для SQL-баз, если у базы есть совместимый драйвер.
+- Всё остальное — API конкретного клиента. Например, нативный `pgx` для PostgreSQL, `go-redis` для Redis.
+
+* database/sql
+
+`database/sql` — пакет стандартной библиотеки Go. Он даёт общий API для подключения, запросов и транзакций. Драйвер понимает протокол конкретной базы и реализует интерфейсы из `database/sql/driver`.
+
+Один и тот же метод Go работает через разные драйверы. Синтаксис самого SQL и дополнительные возможности зависят от базы.
+
+На примерах будем работать с таблицей `users`. Столбец `id` однозначно определяет пользователя, а `name` хранит его имя.
+
+  id | name
+  ---+-------
+   1 | Амос
+   2 | Анна
+
+* Интерфейсы драйвера
+
+`driver.Driver` — интерфейс из пакета `database/sql/driver`. Метод `Open` возвращает соединение драйвера. Некоторые соединения реализуют быстрый путь запроса через `driver.QueryerContext`.
+
+  type Driver interface {
+      Open(name string) (driver.Conn, error)
+  }
+
+  type QueryerContext interface {
+      QueryContext(
+          ctx context.Context, query string, args []driver.NamedValue,
+      ) (driver.Rows, error)
+  }
+
+.link https://pkg.go.dev/database/sql/driver Интерфейсы database/sql/driver
+
+* Подключение через database/sql
+
+`sql.Open` принимает имя драйвера и DSN — строку с адресом и параметрами базы. Импорт с подчёркиванием регистрирует драйвер `pgx`.
+
+.code open/sql.go
+
+* Подключение напрямую через pgx
+
+`pgx.Connect` открывает одно соединение с PostgreSQL. У `pgx.Conn` есть собственные методы, например `CopyFrom` для пакетной загрузки.
+
+.code open/pgx.go
+
+* Основные сущности
+
+- `*sql.DB` — объект для работы с пулом соединений.
+- `*sql.Rows` — курсор для чтения результата по строкам.
+- `*sql.Row` — результат запроса, из которого читаем одну строку.
+- `*sql.Tx` — транзакция.
+- `*sql.Conn` — одно соединение, зарезервированное из пула.
+- `*sql.Stmt` — подготовленный запрос.
+- `sql.NullString`, `sql.NullInt64` и другие `Null*` — типы для значений, которые могут быть SQL `NULL`.
+
+* Бонус · Что такое пул соединений
+
+- Один `*sql.DB` управляет несколькими соединениями и безопасен для вызовов из разных горутин.
+- Для запроса он берёт свободное соединение или открывает новое. Освободившееся соединение можно использовать снова.
+- Если достигнут лимит и все соединения заняты, запрос ждёт свободного.
+
+* Проверка доступности
+
+`Open` может завершиться успешно до первого подключения. `PingContext` проверяет связь с базой в момент вызова.
+
+.code alive/ping.go /^func IsItAliveQuestionMark/,/^}/
+
+* Запрос с получением результатов
+
+.code query/query.go /^func Query/,/^}/
+
+* Почему нужны Close и Err
+
+Когда `Next` возвращает `false`, результат мог закончиться или чтение могло прерваться из-за ошибки. После цикла это различает `rows.Err()`.
+
+`defer`rows.Close()` ставим сразу после успешного запроса. Тогда результат освободится и при раннем выходе, например если `Scan` вернёт ошибку.
+
+* Запрос с получением одной строки
+
+.code query/queryrow.go /^const byID/,/^}/
+
+`QueryRowContext` возвращает `*sql.Row`. Ошибка запроса или чтения приходит из `Scan`. Для пустого результата это `sql.ErrNoRows`. Если строк несколько, `Scan` читает первую. Здесь `id` уникален.
+
+`$1` — место для первого значения в SQL PostgreSQL. В SQLite часто используют `?`. Передавайте значения отдельными аргументами, чтобы ввод пользователя оставался данными и не менял сам запрос.
+
+* Запрос без результатов
+
+.code exec/exec.go /^func Exec/,/^}/
+.code exec/result.go /^type Result/,/^}/
+
+* Именованные аргументы
+
+`sql.Named` создаёт `sql.NamedArg`. У него два публичных поля. Поддержка именованных аргументов зависит от драйвера.
+
+  type NamedArg struct {
+      Name  string
+      Value interface{}
+  }
+
+* Именованные аргументы на практике
+
+Пример для SQL Server с драйвером `go-mssqldb`. Плейсхолдеру `@name` соответствует аргумент с именем `name`. В примерах с PostgreSQL через `pgx/stdlib` используем `$1`, `$2` и т. д.
+
+.code named/insert.go /^func Insert/,/^}/
+
+* sql.NullString
+
+  type NullString struct {
+      String string
+      Valid  bool
+  }
+
+* NULL в аргументах
+
+Пример для SQL Server с `go-mssqldb`.
+
+.code nulls/insert.go /^func Insert/,/^}/
+.code nulls/insert.go /^func DoStuff/,/^}/
+
+* NULL в результатах
+
+.code nulls/rows.go /^func Results/,/^}/
+
+* Работа с транзакциями
+
+Пусть при смене имени нужно также сохранить запись об изменении. UPDATE меняет `users`, а INSERT пишет новое имя в таблицу `name_changes`. Если запись об изменении сохранить не удалось, имя должно остаться прежним.
+
+`db.BeginTx(ctx,`nil)` открывает транзакцию на одном соединении. Все её запросы выполняем через полученный `tx`. `Commit` фиксирует изменения, `Rollback` их отменяет.
+
+.code tx/tx.go /^const \(/,/^\)/
+
+* Две команды в одной транзакции
+
+.code tx/tx.go /^func Begin/,/^}/
+
+* Когда сработает откат?
+
+UPDATE уже выполнился. INSERT в `name_changes` вернул ошибку. Других изменений пользователя нет. Какое имя прочитает следующий запрос после выхода из функции?
+
+* Что увидит следующий запрос
+
+Прежнее имя. При ошибке INSERT функция возвращается до `Commit`, и отложенный `Rollback` отменяет UPDATE. Если обе команды прошли, вызывающий код всё равно проверяет ошибку `Commit`.
+
+После успешного `Commit` отложенный `Rollback` уже завершённой транзакции вернёт `sql.ErrTxDone`.
+
+* Подводные камни при работе с database/sql
+
+- неосвобождение ресурсов
+- дедлоки
+- нюансы каждого отдельного драйвера
+
+* Проверяем доступность — что не так?
+
+Проверка связи с базой должна закончиться не позднее чем через секунду.
+
+.code resources/ctx.go /^func CheckDatabase[(]/,/^}/
+
+* Context — вечные запросы
+
+У `Ping()` нет заданного нами срока ожидания. Передаём в `PingContext` контекст с таймаутом и освобождаем его через `cancel`.
+
+.code resources/ctx.go /^func CheckDatabaseFix[(]/,/^}/
+
+* Читаем первого пользователя — что не так?
+
+В таблице несколько пользователей. Нам нужна первая строка.
+
+.code resources/rows.go /^func ReadFirstUser[(]/,/^}/
+
+* Запросы — неосвобождение ресурсов
+
+После первой строки курсор остаётся открытым и удерживает соединение. Ставим `defer`rows.Close()` сразу после успешного `QueryContext`.
+
+.code resources/rows.go /^func ReadFirstUserFix[(]/,/defer rows.Close/
+
+* Работаем с одним соединением — что не так?
+
+.code resources/conn.go /^func PingOnConnection[(]/,/^}/
+
+* Соединения — неосвобождение ресурсов
+
+`db.Conn(ctx)` резервирует соединение. Завершение `PingContext` его не освобождает. `Conn.Close()` возвращает соединение в пул.
+
+.code resources/conn.go /^func PingOnConnectionFix[(]/,/^}/
+
+* Обновляем имя в транзакции — что не так?
+
+`ExecContext` может вернуть ошибку, пока контекст ещё действует.
+
+.code resources/tx.go /^func UpdateName[(]/,/^}/
+
+* Транзакции — неосвобождение ресурсов
+
+При ошибке `ExecContext` функция выходит с открытой транзакцией. Ставим отложенный `Rollback` сразу после успешного `BeginTx`.
+
+.code resources/tx.go /^func UpdateNameFix[(]/,/^}/
+
+* Читаем внутри транзакции — что не так?
+
+Лимит пула — одно соединение. Хотим выполнить запрос в открытой транзакции.
+
+.code resources/tx.go /^func ReadInTransaction[(]/,/^}/
+
+* Транзакции — исчерпание пула
+
+`BeginTx` уже занял единственное соединение. Запрос через `db` ждёт другое соединение. Вызов через `tx` использует соединение транзакции.
+
+.code resources/tx.go /^func ReadInTransactionFix[(]/,/^}/
+
+* Читаем пользователей и адреса — что не так?
+
+В пуле одно соединение. `rows` — результат `db.QueryContext` по непустой таблице `users`. У каждого пользователя один адрес.
+
+.code resources/queries.go /for rows.Next[(][)]/,/return rows.Err[(][)]/
+
+* Запросы — исчерпание пула
+
+Пока открыт `rows`, запрос адреса ждёт соединение. В `listUsers` дочитываем и закрываем первый результат. Затем читаем адреса.
+
+.code resources/queries.go /^func PrintAddressesInTwoSteps[(]/,/^}/
+
+* Читаем пользователей и адреса через JOIN
+
+Пользователей и адреса можно получить одним запросом. Результат читается через обычный цикл `Next` и `Scan`.
+
+.code resources/queries.go /^const joinQuery/,/ORDER BY u.id/
+
+* Самопроверка
+
+- Как отличить успешный `Open` от проверки связи с базой?
+- Каким методом прочитать `id`, который `UPDATE` возвращает через `RETURNING`?
+- Что проверить после того, как `rows.Next()` вернул `false`?
+- Что произойдёт с первой командой транзакции при ошибке второй?
+- Где ждёт второй запрос, пока открытый `Rows` занимает последнее соединение?
+
+* Бонус · Работа с конкретным подключением к БД
+
+`db.Conn(ctx)` резервирует одно соединение из пула. Это полезно, если нескольким запросам нужна одна серверная сессия. `Close` возвращает соединение в пул.
+
+.code conn/conn.go /^func Conn/,/^}/
+
+* Бонус · Настройка и статистика пула
+
+- `SetMaxOpenConns` ограничивает общее число соединений, `SetMaxIdleConns` — число свободных соединений, оставленных в пуле.
+- `SetConnMaxIdleTime` ограничивает время простоя, `SetConnMaxLifetime` — срок переиспользования соединения.
+- `db.Stats()` даёт `InUse` и `Idle`, а также накопленные `WaitCount` и `WaitDuration`. По ним можно оценить, как часто и как долго запросы ждали соединение.
+
+* Бонус · Что такое Prepared Statement
+
+`PrepareContext` возвращает `*sql.Stmt` — подготовленный запрос. Его можно выполнить несколько раз с разными параметрами. По окончании работы закройте его через `Close`.
+
+`Stmt` от `DB` может работать на разных соединениях. Go подготовит запрос на новом соединении по мере необходимости. `Stmt` от `Tx` или `Conn` связан с одним соединением.
+
+* Бонус · Prepare
+
+.code prepare/prepare.go /^func Prepare/,/^}/
+
+* Бонус · Когда помогает Prepare
+
+Повторное выполнение может сократить работу по разбору запроса. В PostgreSQL план может учитывать конкретные параметры или переиспользоваться как общий. Например, редкий и очень частый статус могут выиграть от разных планов.
+
+Совместимость с внешним пулером зависит от режима и способа подготовки. PgBouncer в режиме transaction pooling поддерживает протокольные подготовленные запросы при включённом `max_prepared_statements`. У SQL-команды `PREPARE` в этом режиме поддержки нет.
+
+.link https://www.postgresql.org/docs/current/sql-prepare.html PostgreSQL PREPARE
+.link https://www.pgbouncer.org/features.html Режимы PgBouncer
+
+* Бонус · github.com/jmoiron/sqlx
+
+`sqlx` оборачивает `database/sql` и добавляет чтение в структуры и именованные параметры.
+
+* Бонус · Подключение через sqlx
+
+.code sqlx/open.go
+
+* Бонус · sqlx — StructScan
+
+  func (r *Rows) StructScan(dest interface{}) error
+
+  func (r *Row) StructScan(dest interface{}) error
+
+  func StructScan(rows rowsi, dest interface{}) error
+
+  type rowsi interface {
+      Close() error
+      Columns() ([]string, error)
+      Err() error
+      Next() bool
+      Scan(...interface{}) error
+  }
+
+* Бонус · QueryxContext и теги структуры
+
+`QueryxContext` возвращает курсор `*sqlx.Rows`. Теги `db` связывают поля структуры с колонками результата.
+
+.code sqlx/structscan.go /^type User/,/^}/
+
+.code sqlx/structscan.go /^func Example/,/defer rows.Close/
+
+* Бонус · StructScan на практике
+
+.code sqlx/structscan.go /var users/,/^}/
+
+* Бонус · Именованные аргументы в sqlx
+
+Библиотека извлекает значение для имени из map или структуры. Затем заменяет плейсхолдер на синтаксис драйвера и передаёт значение отдельным аргументом.
+
+.code sqlx/named.go /^func Insert/,/^}/
+
+* Бонус · golang.yandex/hasql
+
+У каждого узла кластера свой пул. `hasql` проверяет доступность и роль узлов. Список узлов и функцию проверки передаём в `NewCluster`.
+
+.code hasql/open.go /nodes :=/,/cluster, err :=/
+
+* Бонус · Ждём основной узел
+
+`WaitForPrimary` ждёт узел, принимающий запись, до завершения контекста.
+
+.code hasql/open.go /^func PrimaryPing/,/^}/
+
+* Бонус · github.com/DATA-DOG/go-sqlmock
+
+`sqlmock` подставляет результат через интерфейс драйвера. Тест запускает функцию с лекции и проверяет её поведение при пустом результате.
+
+  $ go test -run '^TestSelect$' ./10-sql/sqlmock
+
+Пустой результат позволит проверить `ErrNoRows`. Синтаксис SQL, типы и ограничения таблиц проверяют тесты на настоящей базе.
+
+* Бонус · Пустой результат в sqlmock
+
+.code sqlmock/sqlmock_test.go /^func TestSelect/,/^}/
+
+* Бонус · github.com/ClickHouse/clickhouse-go
+
+В версии `clickhouse-go` из модуля лекций вызовы `Exec` наполняют буфер, а `Commit` отправляет пачку. Здесь интерфейс `Tx` используется драйвером как API пакетной вставки.
+
+* Бонус · Код пакетной вставки
+
+.code clickhouse/clickhouse.go /^func Example/,/^}/
+
+* Бонус · github.com/go-redis/redis/v8
+
+Клиент Redis работает с ключами. `SET` сохраняет значение и может задать TTL — время жизни ключа. `GET` читает значение. Для отсутствующего ключа клиент возвращает `redis.Nil`.
+
+.code redis/redis.go /^func Example/,/^}/
+
+* Бонус · Пакет запросов в Redis
+
+`Pipeline` отправляет несколько команд без ожидания ответа после каждой. Ответы доступны после `Exec`. Другие клиенты могут выполнить свои команды между отдельными командами пачки.
+
+.code redis/redis.go /^func Counts/,/^}/
+
+* Бонус · ORM и клиенты баз данных
+
+ORM связывает структуры программы с таблицами и строит часть запросов. Например, GORM. Другой способ — вызывать SQL через драйвер или использовать API конкретной базы.
+
+.link https://pkg.go.dev/github.com/jackc/pgx/v5 PostgreSQL — github.com/jackc/pgx/v5
+.link https://github.com/go-sql-driver/mysql MySQL — github.com/go-sql-driver/mysql
+.link https://pkg.go.dev/github.com/ClickHouse/clickhouse-go ClickHouse — github.com/ClickHouse/clickhouse-go
+.link https://pkg.go.dev/github.com/go-redis/redis/v8 Redis — github.com/go-redis/redis/v8
+.link https://pkg.go.dev/go.mongodb.org/mongo-driver/v2/mongo MongoDB — go.mongodb.org/mongo-driver/v2/mongo
+.link https://gorm.io/docs/connecting_to_the_database.html GORM — gorm.io/gorm
+.link https://pkg.go.dev/github.com/go-pg/pg/v10 go-pg — github.com/go-pg/pg/v10
