@@ -1,0 +1,598 @@
+Generics
+Лекция 11
+
+Максим Иванов
+
+* План лекции
+
+- Параметры типов (для функций и типов)
+- Наборы типов (type sets)
+- Вывод аргументов типа (type inference)
+
+* Type parameters
+
+* Sorting in Go
+
+Сейчас:
+
+  func Sort(data Interface)
+
+  type Interface interface {
+    Len() int
+    Less(i, j int) bool
+    Swap(i, j int)
+  }
+
+Что хотим:
+
+  func Sort(list []Elem)
+
+  // use
+  Sort(myList)
+
+* Используем type parameters
+
+  func Sort[Elem ?](list []Elem)
+
+`Elem` — параметр типа функции `Sort`. В записи `[]Elem` он обозначает тип элемента слайса.
+Знак вопроса мы поставили временно. В Go на этом месте пишут ограничение на `Elem`.
+
+* Parameter lists
+
+Аргументы функции
+
+  (x, y aType, z anotherType)
+
+Type параметры
+
+  [P, Q aConstraint, R anotherConstraint]
+
+- Type параметры пишем с большой буквы
+
+* Ограничения (Constraints)
+
+- Ограничение задаёт требования, которым должен удовлетворять аргумент типа.
+- В Go ограничения задаются через интерфейсы.
+
+* Generic Sort
+
+  func Sort[Elem interface{ Less(y Elem) bool }](list []Elem) {
+    ...
+  }
+
+- Для типа `Elem` нужен метод `Less`, который принимает значение того же типа и возвращает `bool`.
+- Параметр типа «виден» начиная с символа "[" в его объявлении и до конца объявления generic типа или функции.
+
+* Generic Sort
+
+Код в библиотеке:
+
+  func Sort[Elem interface{ Less(y Elem) bool }](list []Elem)
+
+Код пользователя:
+
+  type book struct{...}
+  func (x book) Less(y book) bool {...}
+
+  var bookshelf []book
+  ...
+  Sort[book](bookshelf) // generic function call
+
+* Проверка вызова Sort: инстанцирование
+
+Что происходит, когда мы вызываем Sort?
+
+  Sort[book](bookshelf)
+
+- Подстановка. На схеме подставляем `book` вместо `Elem`.
+
+  Sort[Elem interface{ Less(y Elem) bool }] | (list []Elem)
+  Sort[book interface{ Less(y book) bool }] | (list []book)
+
+- Проверка. Убеждаемся, что `book` удовлетворяет ограничению. У него есть метод `Less(book)`bool`.
+
+- Инстанцируем `Sort` для типа `book` и получаем функцию с параметром `list` типа `[]book`.
+
+  Sort[book] | (list []book)
+
+  f := Sort[book] // тип f — func([]book)
+  f(bookshelf)
+
+* Type-checking generic-ов
+
+Инстанцирование (новое)
+
+- заменяем параметры типа на аргументы типа во всей сигнатуре
+- проверяем, что каждый аргумент типа удовлетворяет своему ограничению
+
+Вызов (как обычно)
+
+- проверяем, что каждый обычный аргумент можно присвоить своему параметру
+
+* Типы тоже могут быть generic-ами
+
+  type Lesser[T any] interface{
+    Less(y T) bool
+  }
+
+* Сортировка
+
+  type Lesser[T any] interface{
+    Less(y T) bool
+  }
+
+  func Sort[Elem Lesser[Elem]](list []Elem)
+
+* Проблема
+
+Что хотим:
+
+  Sort([]int{1, 2, 3})
+
+У `int` нет метода `Less`, который требует `Lesser[int]`.
+
+Что можно было бы сделать
+
+  type myInt int
+
+  func (x myInt) Less(y myInt) bool { return x < y }
+
+А как отсортировать обычный `[]int` по возрастанию?
+
+* orderedSlice: методы для слайса
+
+Ограничение `constraints.Ordered` допускает целые числа, числа с плавающей точкой и строки,
+включая типы, определённые на их основе. Для всех них в Go уже есть оператор `<`.
+
+  // import "golang.org/x/exp/constraints"
+  type orderedSlice[T constraints.Ordered] []T
+
+  func (s orderedSlice[T]) Len() int           { return len(s) }
+  func (s orderedSlice[T]) Less(i, j int) bool { return s[i] < s[j] }
+  func (s orderedSlice[T]) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
+
+Теперь `orderedSlice[T]` реализует `sort.Interface`. Его метод `Less` сравнивает элементы по индексам.
+Для чисел с плавающей точкой этот вариант предполагает, что в слайсе нет `NaN`.
+
+* orderedSlice: вызов sort.Sort
+
+  func Sort[T constraints.Ordered](s []T) {
+  	sort.Sort(orderedSlice[T](s))
+  }
+
+  nums := []int{3, 1, 2}
+  Sort(nums)
+  fmt.Println(nums) // [1 2 3]
+
+- При `T`=`int` преобразование `orderedSlice[int](s)` даёт слайс с нужными методами.
+- `sort.Sort` узнаёт длину через `Len`, сравнивает элементы через `Less` и переставляет их через `Swap`.
+- Оба слайса используют один массив, поэтому перестановки видны в `nums`.
+
+* Бонус: можно ли переопределить оператор < в Go?
+
+Нельзя. У нового типа с базовым типом `int` оператор `<` сохраняет обычный числовой порядок.
+
+  type Priority int
+
+  func (p Priority) Less(q Priority) bool { return p > q }
+
+  a, b := Priority(2), Priority(5)
+  fmt.Println(a < b)     // true
+  fmt.Println(a.Less(b)) // false
+
+У структуры `book` тоже может быть метод `Less`. Оператор `<` у структуры от этого не появится.
+
+* min
+
+  func min(x, y int) int {
+    if x < y {
+      return x
+    }
+    return y
+  }
+
+* Generic min
+
+  func min[T constraints.Ordered](x, y T) T {
+    if x < y {
+      return x
+    }
+    return y
+  }
+
+calling generic min
+
+  m := min[int](1, 2)
+
+* Инстанцирование
+
+  fmin := min[float64] // тип fmin — func(float64, float64) float64
+  m := fmin(2.71, 3.14)
+
+При компиляции вместо `T` подставляется `float64` и проверяется ограничение `constraints.Ordered`.
+После этого `fmin` можно вызвать как обычную функцию.
+
+* Generic тип
+
+  type Tree[T any] struct {
+  	left, right *Tree[T]
+  	data T
+  }
+
+  func (t *Tree[T]) Lookup(x T) *Tree[T]
+
+  var stringTree Tree[string]
+
+- Метод `Lookup` получает `T` из объявления получателя `*Tree[T]`.
+  Для `stringTree` параметр `x` имеет тип `string`, а результат — `*Tree[string]`.
+- С Go 1.27 метод конкретного типа может объявлять собственные параметры типа после имени метода.
+
+* Type sets
+
+* Type sets
+
+  func min(x, y float64) float64
+
+- float64 задаёт множество значений, которые могут принимать x и y
+
+  func min[T constraints.Ordered](x, y T) T {
+
+- constraints.Ordered задаёт множество типов, которыми может быть T
+
+* constraints.Ordered
+
+  // Ordered — это "ограничение", которое допускает любой упорядоченный тип:
+  // любой тип, который поддерживает операторы < <= >= >.
+  // Если в будущих версиях Go появятся новые упорядоченные типы,
+  // в это "ограничение" будут добавлены новые типы.
+  type Ordered interface {
+  	Integer | Float | ~string
+  }
+
+- Оператор < поддерживается каждым типом из этого набора
+- ~T означает «тип с базовым типом T»
+
+* constraints
+
+  type Signed interface {
+  	~int | ~int8 | ~int16 | ~int32 | ~int64
+  }
+
+  type Unsigned interface {
+  	~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
+  }
+
+  type Integer interface {
+  	Signed | Unsigned
+  }
+
+  type Float interface {
+  	~float32 | ~float64
+  }
+
+  type Complex interface {
+  	~complex64 | ~complex128
+  }
+
+* comparable
+
+Ограничение `comparable` позволяет сравнивать значения через `==` и использовать их как ключи map.
+
+  func SetFrom[T comparable](s []T) map[T]struct{} {
+  	m := make(map[T]struct{}, len(s))
+  	for _, v := range s {
+  		m[v] = struct{}{}
+  	}
+  	return m
+  }
+
+  SetFrom([]any{[]int{1}})
+
+С Go 1.20 тип `any` удовлетворяет `comparable`, поэтому вызов компилируется.
+При записи в map возникнет паника. Динамический тип ключа — `[]int`, а слайс не может быть ключом.
+
+* Constraints & type sets
+
+  type OrderedStringer interface {
+  	constraints.Ordered  // набор типов
+  	fmt.Stringer         // и интерфейс Stringer
+  }
+
+  type Int int
+  func (i Int) String() string { return strconv.Itoa(int(i)) }
+
+  func MaxString[T OrderedStringer](a, b T) string {
+  	if a > b {
+  		return a.String()
+  	}
+  	return b.String()
+  }
+
+* Короткая запись
+
+  [S interface{~[]E}, E interface{}]
+
+- interface{E} в "ограничении" можно записать короче
+
+  [S ~[]E, E interface{}]
+
+- any — алиас для interface{}
+
+  [S ~[]E, E any]
+
+* Вывод аргументов типа (type inference)
+
+При вызове обобщённой функции аргументы типа можно опустить, если компилятор может их определить.
+
+* Scale
+
+  type Point []uint32
+
+  func (p Point) String() string {
+    return fmt.Sprint("Point", []uint32(p))
+  }
+
+Хотим умножить координаты точки на 2 и напечатать результат её методом String.
+Для Point{3, 5} ожидаем Point[6 10].
+
+  func ScaleAndPrint(p Point) {
+  	r := Scale(p, 2)
+  	fmt.Println(r.String())
+  }
+
+* Scale, first attempt
+
+Ограничение `Integer` из пакета `golang.org/x/exp/constraints` допускает целые типы.
+
+  func Scale[E constraints.Integer](s []E, c E) []E {
+    r := make([]E, len(s))
+    for i, v := range s {
+      r[i] = v * c
+    }
+    return r
+  }
+
+  p := Point{3, 5}
+  r := Scale(p, 2)
+  fmt.Println(r.String())
+
+Какой тип получит r? Скомпилируется ли последняя строка?
+
+* Scale, first attempt
+
+У `Point` базовый тип `[]uint32`. После подстановки `uint32` вместо `E`
+получаем функцию со следующей сигнатурой.
+
+  var f func([]uint32, uint32) []uint32 = Scale[uint32]
+  r := f(Point{3, 5}, 2)
+  fmt.Printf("%T %v\n", r, r)
+
+  []uint32 [6 10]
+
+Координаты удвоились. Тип результата задан в сигнатуре как `[]E`.
+У `[]uint32` нет метода `String`, поэтому вызов `r.String()` на предыдущем слайде не компилируется.
+
+* Scale, fixed
+
+  func Scale[S ~[]E, E constraints.Integer](s S, c E) S {
+    r := make(S, len(s))
+    for i, v := range s {
+      r[i] = v * c
+    }
+    return r
+  }
+
+* Scale, fixed
+
+Подставим `Point` вместо `S` и `uint32` вместо `E`.
+
+  var f func(Point, uint32) Point = Scale[Point, uint32]
+  r := f(Point{3, 5}, 2)
+  fmt.Println(r.String())
+
+  Point[6 10]
+
+Тип результата теперь `Point`. Метод `String` доступен у `r`.
+
+* Scale, fixed
+
+  func Scale[S ~[]E, E constraints.Integer](s S, c E) S
+
+vs
+
+  func Scale[E constraints.Integer](s []E, c E) []E
+
+* Почему можно написать Scale(p, 2)?
+
+  func ScaleAndPrint(p Point) {
+  	r := Scale(p, 2)
+  	fmt.Println(r.String())
+  }
+
+Этот же вызов с явными аргументами типа выглядит так.
+
+  r := Scale[Point, uint32](p, 2)
+
+Откуда компилятор знает, что нужно подставить `Point` и `uint32`?
+
+* Откуда берутся S и E
+
+  func Scale[S ~[]E, E constraints.Integer](s S, c E) S
+
+- По аргументу вызова. Компилятор сопоставляет тип переданного `p` с типом параметра `s`. Так он узнаёт `S`.
+- По ограничению. Запись `S`~[]E` связывает `S` с типом его элемента. Зная `S`, компилятор выводит `E`.
+
+* Вывод по аргументу вызова
+
+  func Scale[S ~[]E, E constraints.Integer](s S, c E) S
+
+  type Point []uint32
+
+  p := Point{3, 5}
+  Scale(p, 2)
+
+- Параметр `s` имеет тип `S`. На его место передали `p` типа `Point`, поэтому `S`=`Point`.
+- Коэффициент 2 — нетипизированная константа. Чтобы узнать `E`, посмотрим на ограничение для `S`.
+
+* Вывод по ограничению
+
+  func Scale[S ~[]E, E constraints.Integer](s S, c E) S
+
+  type Point []uint32
+
+  p := Point{3, 5}
+  Scale(p, 2)
+
+- Из аргумента уже известно, что S = Point.
+- У Point базовый тип []uint32. Ограничение S ~[]E связывает его с E, поэтому E = uint32.
+- Константа 2 представима типом uint32 и подходит для параметра c.
+
+* Разные type параметры — это разные типы
+
+  func invalid[Tx, Ty Ordered](x Tx, y Ty) Tx {
+    ...
+    if x < y { ...// INVALID
+    ...
+  }
+
+- Оператор "<" требует, чтобы оба операнда имели один и тот же тип
+
+- Compilation error
+
+* Связь между параметрами типа: значение и указатель
+
+В `Scale` ограничение `S`~[]E` связывало слайс с типом его элемента.
+Здесь хотим связать `PT` с `T` так, чтобы `PT` был указателем на `T`.
+
+  type Pointer[T any] interface {
+    *T
+  }
+
+  func f[T any, PT Pointer[T]](p PT)
+
+  n := 42
+  f[int](&n)       // T = int, PT = *int
+  // f[string](&n) // ошибка: нужен *string, а &n имеет тип *int
+
+То же ограничение можно записать прямо в сигнатуре.
+
+  func f[T any, PT interface{*T}](p PT)
+
+* Инстанцирование по выходному типу
+
+  func CallJSONRPC[Output any](method string) (Output, error) {
+  	var output Output
+
+  	resBytes, err := doCall(method)
+  	if err != nil {
+  		return output, err
+  	}
+
+  	err = json.Unmarshal(resBytes, &output)
+  	return output, err
+  }
+
+Теперь нам не нужно руками писать шаблонный код для unmarshal:
+
+  res, err := CallJSONRPC[BatchReadResponse]("batch_read")
+
+- Здесь компилятор не может вывести тип параметра Output по аргументам функции,
+  поэтому тип `BatchReadResponse` нужно указывать явно — type inference нет.
+
+* Когда стоит использовать generic-и
+
+- Более строгая проверка типов при компиляции.
+
+  min(2, "go") // ошибка: для int и string нельзя вывести общий T
+
+- Может потребоваться меньше памяти.
+
+  Sort(nums) // передаём []int напрямую, без копирования элементов в []any
+
+- Код может работать быстрее.
+
+  x < y // в min[int]. Для тех же чисел в any: x.(int) < y.(int)
+
+Всё это — по сравнению с `any`.
+
+* Когда generic-и лучше не использовать
+
+мы можем написать
+
+  func Concat[T fmt.Stringer](a, b T) string {
+  	return a.String() + b.String()
+  }
+
+но почему бы не написать просто
+
+  func Concat(a, b fmt.Stringer) string {
+  	return a.String() + b.String()
+  }
+
+P.S. эквивалентны ли эти функции?
+
+- Параметр типа здесь можно заменить обычным интерфейсом
+
+* Когда generic-и лучше не использовать
+
+Что напечатает программа?
+
+.play skip/skip.go
+
+* Что возвращает F?
+
+  $ go run ./11-generics/skip
+  10
+
+`G` — слайс с элементами типа `G`. В каждую ячейку `g` записан сам слайс `g`.
+После каждого из семи обращений по индексу мы снова получаем слайс длины 10.
+
+* Некоторые проблемы
+
+  func Smallest[E ~[]T, T constraints.Ordered](e E) (T, error) {
+      if len(e) == 0 {
+          var zero T
+          return zero, errors.New("empty slice provided")
+      }
+
+      s := e[0]
+      for _, v := range e[1:] {
+          if v < s {
+              s = v
+          }
+      }
+      return s, nil
+  }
+
+- Объявление `var`zero`T` — обычный способ получить нулевое значение типа `T`.
+
+* Некоторые проблемы
+
+  func Mul[T string | int](t T, cnt int) T {
+  	switch v := any(t).(type) {
+  	case string:
+  		v = strings.Repeat(v, cnt)
+  		return *(*T)(unsafe.Pointer(&v))
+  	case int:
+  		v *= cnt
+  		return *(*T)(unsafe.Pointer(&v))
+  	}
+  	panic("impossible type")
+  }
+
+- Нельзя статически определить, с каким конкретным типом инстанцирована функция
+- Нет перегрузки функций
+- В ограничениях нельзя сказать «тип A должен быть приводим к типу B»
+
+* Summary
+
+- Параметры типа объявляют в квадратных скобках у функций, типов и, с Go 1.27, методов.
+- Ограничение задаёт допустимые типы и операции, доступные в коде.
+- При инстанцировании компилятор подставляет аргументы типа и проверяет ограничения.
+- Если аргументы типа можно вывести, при вызове функции их можно опустить.
+
+* Ссылки
+
+.link https://go.googlesource.com/proposal/+/refs/heads/master/design/43651-type-parameters.md - предложение по добавлению generic-ов
+.link https://blog.golang.org/why-generics - блог Go: «Зачем нужны generic-и?»
+.link https://www.youtube.com/watch?v=TborQFPY2IM - GopherCon 2020, Robert Griesemer — доклад "Typing [Generic] Go"
