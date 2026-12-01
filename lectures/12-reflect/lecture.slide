@@ -1,0 +1,302 @@
+reflect
+Лекция 12
+
+Максим Иванов
+
+* План лекции
+
+- Что такое Reflection и зачем он нужен
+- `reflect.Type` и `reflect.Value`
+- Разница между `reflect.Value` и `interface{}`
+- Debug Display — рекурсивный обход значений
+- Изменение значений через рефлексию (Setting Variables)
+- Struct Tags — чтение тегов полей
+- Method Set — получение методов типа
+- Работа с интерфейсами через рефлексию
+
+* Reflection
+
+- Рефлексия позволяет исследовать типы и читать значения во время выполнения. Некоторые значения можно менять.
+- Например, `fmt` и `encoding/json` принимают `any` и используют `reflect` внутри.
+
+* Why Reflection?
+
+Иногда нужно работать со значениями разных типов, у которых нет общего метода для нужной операции.
+
+  func Sprint(x interface{}) string {
+      type stringer interface {
+          String() string
+      }
+
+      switch x := x.(type) {
+      case stringer:
+          return x.String()
+      case string:
+          return x
+      case int:
+          return strconv.Itoa(x)
+      // ...similar cases for int16, uint32, and so on...
+      default:
+          // array, chan, func, map, pointer, slice, struct
+          return "???"
+      }
+  }
+
+* reflect.Type and reflect.Value
+
+`reflect.Type` описывает точный тип. `TypeOf` возвращает динамический тип аргумента. У nil-интерфейса динамического типа нет.
+
+  func TypeOf(i any) Type
+
+  t := reflect.TypeOf(3)
+  fmt.Println(t.String()) // int
+  fmt.Printf("%T\n", 3)    // int
+
+  var w io.Writer = os.Stdout
+  fmt.Println(reflect.TypeOf(w)) // *os.File
+  w = nil
+  fmt.Println(reflect.TypeOf(w)) // <nil>
+
+* reflect.Type and reflect.Value
+
+`reflect.ValueOf` даёт доступ к значению, а `Type()` — к его типу.
+
+  v := reflect.ValueOf(3)
+  fmt.Println(v)          // "3"
+  fmt.Printf("%v\n", v)   // "3"
+  fmt.Println(v.String()) // "<int Value>"
+  fmt.Println(v.Type())   // "int"
+
+`Interface()` возвращает значение в `any`, если `CanInterface()` разрешает это.
+
+  v := reflect.ValueOf(3) // a reflect.Value
+  x := v.Interface()      // an interface{}
+  i := x.(int)            // an int
+  fmt.Printf("%d\n", i)   // "3"
+
+* Разница между reflect.Value и interface{}
+
+- У значения в `any` (он же `interface{}`) можно проверить конкретный тип через type assertion или type switch.
+- У валидного `reflect.Value` можно узнать тип, прочитать поле структуры или элемент слайса. Доступные операции зависят от вида значения.
+- `ValueOf(nil)` даёт невалидный `Value`, а типизированный nil-указатель остаётся валидным.
+
+  fmt.Println(reflect.ValueOf(nil).IsValid()) // false
+  p := reflect.ValueOf((*os.File)(nil))
+  fmt.Println(p.IsValid(), p.IsNil()) // true true
+
+Если значение могло отсутствовать, сначала проверьте `IsValid()`. У невалидного значения вызов `Type()` паникует.
+
+* format.Any
+
+.code format/format.go /func Any/,/OMIT/
+
+* format.Any
+
+.code format/format.go /func formatAtom/,/OMIT/
+
+* format.Any
+
+  var x int64 = 1
+  var d time.Duration = 1 * time.Nanosecond
+  fmt.Println(format.Any(x))                  // "1"
+  fmt.Println(format.Any(d))                  // "1"
+  fmt.Println(format.Any([]int64{x}))         // "[]int64 0x8202b87b0"
+  fmt.Println(format.Any([]time.Duration{d})) // "[]time.Duration 0x8202b87e0"
+
+* Debug Display
+
+.code display/display_test.go /type Movie struct/,/Movie OMIT/
+
+* Debug Display
+
+  Display("strangelove", strangelove)
+
+Один из запусков. Порядок строк `Actor` может меняться.
+
+  Display strangelove (display.Movie):
+  strangelove.Title = "Dr. Strangelove"
+  strangelove.Subtitle = "How I Learned to Stop Worrying and Love the Bomb"
+  strangelove.Year = 1964
+  strangelove.Color = false
+  strangelove.Actor["Gen. Buck Turgidson"] = "George C. Scott"
+  strangelove.Actor["Dr. Strangelove"] = "Peter Sellers"
+  strangelove.Actor["Grp. Capt. Lionel Mandrake"] = "Peter Sellers"
+  strangelove.Actor["Pres. Merkin Muffley"] = "Peter Sellers"
+  strangelove.Oscars[0] = "Best Actor (Nomin.)"
+  strangelove.Sequel = nil
+
+* Debug Display
+
+Разыменуем указатель и прочитаем оба поля, включая неэкспортируемое.
+
+.code display/display_test.go /type Counter struct/,/Display\("c"/
+
+  Display c (*display.Counter):
+  (*c).Value = 2
+  (*c).label = "requests"
+
+* Debug Display
+
+Учебный обход рассчитан на значения без циклических ссылок.
+
+.code display/display.go /func Display/,/OMIT/
+
+* Debug Display
+
+.code display/display.go /func display/,/OMIT/
+
+* Debug Display
+
+.code display/display.go /case reflect.Pointer/,/OMIT/
+
+* Setting Variables
+
+- Некоторые выражения являются переменными: `x`, `x.f[1]`, `*p`.
+- Некоторые выражения не являются переменными: `x`+`1`, `f(2)`.
+- Переменные имеют _адрес_. Значение переменной можно изменить.
+
+  x := 2                   // value    type   variable?
+  a := reflect.ValueOf(2)  // 2        int    no
+  b := reflect.ValueOf(x)  // 2        int    no
+  c := reflect.ValueOf(&x) // &x       *int   no
+  d := c.Elem()            // 2        int    yes
+
+- `CanAddr`
+
+  fmt.Println(a.CanAddr()) // "false"
+  fmt.Println(b.CanAddr()) // "false"
+  fmt.Println(c.CanAddr()) // "false"
+  fmt.Println(d.CanAddr()) // "true"
+
+* Setting Variables
+
+  x := 2
+  d := reflect.ValueOf(&x).Elem()   // d refers to the variable x
+  px := d.Addr().Interface().(*int) // px := &x
+  *px = 3                           // x = 3
+  fmt.Println(x)                    // "3"
+
+- Или напрямую
+
+  d.Set(reflect.ValueOf(4))
+  fmt.Println(x) // "4"
+
+- Или через специальный метод
+
+  d := reflect.ValueOf(&x).Elem()
+  d.SetInt(3)
+  fmt.Println(x) // "3"
+
+- Для записи через `Set` значение должно удовлетворять `CanSet()`.
+
+  x := 2
+  b := reflect.ValueOf(x)
+  b.Set(reflect.ValueOf(3)) // panic: Set using unaddressable value
+
+* Setting Variables
+
+Неэкспортируемое поле `int` можно прочитать через `Int()`. Для этого поля `SetInt()` и `Interface()` паникуют.
+
+.code setting/main.go /func main/,/^}/
+
+  $ go run ./12-reflect/setting
+  1
+  true false false
+  panic: reflect: reflect.Value.SetInt using value obtained using unexported field
+
+* Struct Tags
+
+Тег поля — строка с парами вида `ключ:"значение"`. Обработчик сопоставляет параметры запроса с полями по тегу `http`.
+
+.code search/main.go /func search/,/^}/
+
+  $ go run ./12-reflect/search   # первый терминал, из каталога lectures
+  $ curl 'http://127.0.0.1:12345/search?l=go&l=reflect&max=3&x=true'
+  Search: {Labels:[go reflect] MaxResults:3 Exact:true}
+
+* Struct Tags
+
+.code params/params.go /func Unpack/,/fields OMIT/
+
+* Struct Tags
+
+.code params/params.go /for name, values := range req.Form/,/^}/
+
+* Struct Tags
+
+.code params/params.go /func populate/,/^}/
+
+* Method Set
+
+.code methods/methods.go /func Print/,/^}/
+
+  $ go run ./12-reflect/methods/demo
+  type time.Duration
+  func (time.Duration) Abs() time.Duration
+  func (time.Duration) Hours() float64
+  func (time.Duration) Microseconds() int64
+  func (time.Duration) Milliseconds() int64
+  func (time.Duration) Minutes() float64
+  func (time.Duration) Nanoseconds() int64
+  func (time.Duration) Round(time.Duration) time.Duration
+  func (time.Duration) Seconds() float64
+  func (time.Duration) String() string
+  func (time.Duration) Truncate(time.Duration) time.Duration
+
+* Method Set: определение типа ресивера
+
+`Value.Method(i)` связывает ресивер. У `Type.Method(i)` для `T` и `*T` ресивер — первый параметр `Func`. Для интерфейса `Func` невалиден.
+
+.code receiver/main.go /type MyType/,/OMIT/
+
+* Method Set: определение типа ресивера
+
+  $ go run ./12-reflect/receiver
+  t = main.MyType, NumMethod = 1
+  IsPtr = false
+    ValueMethod: In(0) = main.MyType, IsPtr = false
+
+  t = *main.MyType, NumMethod = 2
+  IsPtr = true
+    PtrMethod: In(0) = *main.MyType, IsPtr = true
+    ValueMethod: In(0) = *main.MyType, IsPtr = true
+
+Функция `(*MyType).ValueMethod` принимает `*MyType`. Она разыменовывает указатель и вызывает метод `MyType`.
+
+* Method Set: value vs pointer receiver
+
+У структуры `T` без встроенных полей в наборе методы с ресивером `T`. У `*T` в набор также входят методы с ресивером `*T`.
+
+  type MyType struct{}
+
+  func (MyType) ValueMethod() {} // value receiver
+  func (*MyType) PtrMethod()  {} // pointer receiver
+
+  t := reflect.TypeOf(MyType{})
+  pt := reflect.PointerTo(t)
+
+  fmt.Println(t.NumMethod())  // 1 (только ValueMethod)
+  fmt.Println(pt.NumMethod()) // 2 (ValueMethod + PtrMethod)
+
+Адресуемая переменная `x` типа `MyType` позволяет записать `x.PtrMethod()` как сокращение для `(&x).PtrMethod()`.
+
+* Interface
+
+- Получить `reflect.Type` интерфейса можно из типа указателя или через `reflect.TypeFor`.
+
+  var w io.Writer
+  fmt.Println(reflect.TypeOf(w))          // <nil>
+  fmt.Println(reflect.TypeOf(&w).Elem())  // io.Writer
+  fmt.Println(reflect.TypeFor[io.Writer]()) // io.Writer
+
+- Чтобы получить `Value` самой переменной `w`, передайте её адрес и разыменуйте указатель.
+
+  v := reflect.ValueOf(&w).Elem()
+  fmt.Println(v.Kind(), v.IsNil()) // interface true
+
+* Заключение
+
+- `reflect` создаёт хрупкий код. Там, где была бы ошибка компилятора, возникает `panic` во время исполнения.
+- Поведение `reflect` кода нужно документировать отдельно, и оно не ясно из типов аргументов.
+- `reflect` работает медленнее, чем специализация под конкретный тип.
+
