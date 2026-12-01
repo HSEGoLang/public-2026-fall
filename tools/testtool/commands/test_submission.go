@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -57,7 +58,12 @@ var testSubmissionCmd = &cobra.Command{
 			log.Fatalf("%s does not have %s directory", privateRepo, problem)
 		}
 
-		if err := testSubmission(studentRepo, privateRepo, problem, filepath.Base(problem)); err != nil {
+		if err := testSubmission(
+			studentRepo,
+			privateRepo,
+			problem,
+			filepath.Base(problem),
+		); err != nil {
 			log.Fatal(err)
 		}
 	},
@@ -142,19 +148,23 @@ func testSubmission(studentRepo, privateRepo, problemDirPath, problem string) er
 	log.Printf("copying go.mod, go.sum and .golangci.yml")
 	copyFiles(privateRepo, []string{"go.mod", "go.sum", ".golangci.yml"}, tmpRepo)
 
-	log.Printf("running tests")
-
-	if err := runTests(tmpRepo, privateRepo, problemDirPath); err != nil {
-		return err
-	}
-
 	log.Printf("running linter")
 
-	if err := runLinter(tmpRepo, problemDirPath); err != nil {
-		return err
+	linterErr := runLinter(tmpRepo, problemDirPath)
+
+	log.Printf("running tests")
+
+	testErr := runTests(tmpRepo, privateRepo, problemDirPath)
+
+	if linterErr == nil {
+		return testErr
 	}
 
-	return nil
+	if testErr == nil {
+		return linterErr
+	}
+
+	return errors.Join(linterErr, testErr)
 }
 
 // copyDir recursively copies src directory to dst.

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"hse-go/10-Generics/coverme"
+	"hse-go/coverme"
 )
 
 // min coverage: .,subpkg 70%

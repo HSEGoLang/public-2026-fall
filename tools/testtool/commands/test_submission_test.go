@@ -5,6 +5,7 @@ package commands
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"testing"
@@ -100,6 +101,14 @@ func Test_testSubmission_incorrect(t *testing.T) {
 				var testFailedErr *TestFailedError
 
 				require.True(t, errors.As(err, &testFailedErr))
+			}
+
+			if problem == "brokenstyle" {
+				var lintErr *exec.ExitError
+
+				require.ErrorContains(t, err, "linter failed:")
+				require.ErrorAs(t, err, &lintErr)
+				require.Equal(t, 1, lintErr.ExitCode(), "golangci-lint must report lint issues")
 			}
 		})
 	}

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gopher Arena · Битва алгоритмов</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
+<body>
+<div class="shell">
+  <header class="top">
+    <a class="brand" href="/" aria-label="Gopher Arena"><span class="brand-icon">G</span><span>GOPHER<span class="muted"> / </span>ARENA</span></a>
+    <button id="show-rules" aria-haspopup="dialog" aria-controls="rules-dialog">Как играть</button>
+  </header>
+  <main>
+    <section class="intro">
+      <h1>Сыграй на арене</h1>
+      <p class="lede">Управляй гофером и попробуй захватить жёлтый маяк. Проверь своего бота на Go в дуэли с человеком, другим ботом или программой по API.</p>
+    </section>
+    <nav class="tabs" aria-label="Режим">
+      <button class="tab active" data-mode="play" aria-pressed="true"><span>Играть</span></button>
+      <button class="tab" data-mode="replay" aria-pressed="false"><span>Повторы</span></button>
+    </nav>
+    <section id="arena-panel" class="arena-layout">
+      <div class="arena-card"><div class="arena-toolbar"><span><span class="live-dot"></span> <span id="mode-label">ДУЭЛЬ</span></span><span id="turn-label">ХОД —</span></div><canvas id="board" width="660" height="660" aria-label="Поле боя" tabindex="0"></canvas><div class="board-footer"><span><i class="key beacon-key"></i> Активный маяк</span><span><i class="key storm-key"></i> Шторм с 30-го хода</span><span id="seed-label"></span></div><div id="winner-banner" class="winner-banner" hidden></div></div>
+      <aside class="side">
+        <section id="fighters" class="fighters" hidden><article class="fighter-card aqua"><div class="fighter-heading"><span class="fighter-token">●</span><strong id="name-0"></strong><span id="score-0" class="score"></span></div><div class="meter-label"><span>Здоровье</span><span id="hp-0"></span></div><div class="meter"><div id="hpbar-0"></div></div><div class="energy-row"><span>Заряд</span><div id="energy-0" class="energy"></div></div></article><div class="versus">VS</div><article class="fighter-card coral"><div class="fighter-heading"><span class="fighter-token">●</span><strong id="name-1"></strong><span id="score-1" class="score"></span></div><div class="meter-label"><span>Здоровье</span><span id="hp-1"></span></div><div class="meter"><div id="hpbar-1"></div></div><div class="energy-row"><span>Заряд</span><div id="energy-1" class="energy"></div></div></article></section>
+        <section id="play-controls" class="control-card">
+          <p id="player-prompt" class="section-label" aria-live="polite">НАСТРОЙКА ДУЭЛИ</p>
+          <div class="setup">
+            <label>Сторона A<select id="player-0" aria-describedby="setup-hint"><option value="human" selected>Человек</option><option value="baseline">baseline</option><option value="random">random</option><option value="student">Ваш бот</option><option value="api">API-программа</option></select></label>
+            <label>Сторона B<select id="player-1" aria-describedby="setup-hint"><option value="human" disabled>Человек</option><option value="baseline" selected>baseline</option><option value="random">random</option><option value="student">Ваш бот</option><option value="api">API-программа</option></select></label>
+            <label>Карта <input id="seed" type="number" value="42" step="1" required></label>
+            <p id="setup-hint" class="control-hint bot-description" aria-live="polite"></p>
+            <div id="duel-actions">
+              <button id="start-duel" class="primary" disabled>Начать дуэль</button>
+              <button id="end-duel" hidden>Завершить дуэль</button>
+              <button id="show-final" class="primary" hidden>Показать итог сразу</button>
+              <button id="rematch" class="primary" hidden>Сыграть ещё раз</button>
+              <button id="setup-duel" hidden>Вернуться к настройке</button>
+            </div>
+            <div id="api-access" hidden></div>
+          </div>
+          <div id="live-playback" class="replay-buttons" hidden>
+            <button id="live-toggle">Ⅱ Пауза</button>
+            <button id="live-step" disabled>Следующий ход</button>
+            <select id="live-speed" aria-label="Скорость показа дуэли"><option value="1000">½×</option><option value="500" selected>1×</option><option value="250">2×</option><option value="100">5×</option></select>
+          </div>
+          <div id="play-inputs" hidden>
+          <p class="control-hint move-hint">Выбери действие, затем нажми стрелку под ним или на клавиатуре. «Защита» и «Зарядиться» сразу завершают ход.</p>
+          <div class="action-picker">
+            <button class="selected" data-action="move" aria-pressed="true">Шаг <small>0 ⚡</small></button>
+            <button data-action="dash" aria-pressed="false">Рывок <small>2 ⚡</small></button>
+            <button data-action="shoot" aria-pressed="false">Выстрел <small>2 ⚡</small></button>
+            <button data-action="strike" aria-pressed="false">Удар <small>1 ⚡</small></button>
+          </div>
+          <div class="move-area"><div class="dpad"><button data-direction="up" aria-label="Вверх">↑</button><button data-direction="left" aria-label="Влево">←</button><button data-direction="down" aria-label="Вниз">↓</button><button data-direction="right" aria-label="Вправо">→</button></div><div class="utility-actions"><button data-simple="guard">◈ Защита <small>1 ⚡</small></button><button data-simple="rest">↻ Зарядиться <small>+3 ⚡</small></button></div></div>
+          </div>
+        </section>
+        <section id="replay-controls" class="control-card" hidden><p class="section-label">ПРОСМОТР МАТЧА</p><div class="replay-buttons"><button id="back">←</button><button id="autoplay" class="primary">▶ Смотреть</button><button id="next">→</button><select id="speed" aria-label="Скорость повтора"><option value="1000">½×</option><option value="500" selected>1×</option><option value="250">2×</option><option value="100">5×</option></select></div><input id="scrubber" type="range" min="0" max="120" value="0" aria-label="Ход повтора"><button id="demo-replay">▶ Показательный бой</button><label class="file-button">Открыть свой replay.json<input type="file" id="replay-file" accept="application/json,.json"></label><button id="download-replay">↓ Скачать текущий матч</button><p class="control-hint">Пауза — пробел. Перемотка — стрелки. Загруженный файл обрабатывается в браузере.</p></section>
+        <div id="status" role="status"></div>
+        <section id="log-card" class="log-card" hidden><p class="section-label">С АРЕНЫ <span id="beacon-countdown"></span></p><div id="event-log" aria-live="polite"></div></section>
+      </aside>
+    </section>
+  </main><footer><span>GOPHER ARENA / HSE GO</span><span>ENGINE V2</span></footer>
+</div>
+<dialog id="rules-dialog" class="rules-dialog" aria-labelledby="rules-title">
+  <div class="rules-header">
+    <h2 id="rules-title">Как играть</h2>
+    <p id="rules-progress" aria-live="polite"></p>
+  </div>
+  <section class="rules-step" data-rule-step>
+    <h3 tabindex="-1">Займи маяк</h3>
+    <p>Выбери сторону «Человек», чтобы управлять её гофером. Встань на жёлтый маяк или на соседнюю клетку по вертикали или горизонтали. Если соперника в этой зоне нет, ты получишь очко в конце хода. Маяк меняется каждые 12 ходов.</p>
+  </section>
+  <section class="rules-step" data-rule-step hidden>
+    <h3 tabindex="-1">Сделай ход</h3>
+    <p>Выбери шаг, рывок, выстрел или удар, затем нажми стрелку. Рывок переносит на две клетки. Оба игрока выбирают действия одновременно, а перемещение происходит раньше атаки.</p>
+  </section>
+  <section class="rules-step" data-rule-step hidden>
+    <h3 tabindex="-1">Следи за зарядом</h3>
+    <p>Выстрел летит по прямой до четырёх клеток и наносит 3 урона. Удар по соседней клетке наносит 2 урона. «Защита» уменьшает урон от выстрела до 1, а «Зарядиться» возвращает до 3 единиц заряда.</p>
+  </section>
+  <section class="rules-step" data-rule-step hidden>
+    <h3 tabindex="-1">Доиграй до победы</h3>
+    <p>Для победы сними всё здоровье соперника. Если оба продержались 120 ходов, сравниваются очки, затем здоровье. На 30-м ходу шторм накрывает край поля. На 45-м и 60-м он захватывает ещё по одному ряду клеток с каждой стороны. В шторме гофер теряет 2 здоровья за ход.</p>
+  </section>
+  <div class="rules-actions">
+    <button id="rules-skip">Пропустить</button>
+    <button id="rules-back" hidden>Назад</button>
+    <button id="rules-next" class="primary">Дальше</button>
+  </div>
+</dialog>
+</body>
+</html>

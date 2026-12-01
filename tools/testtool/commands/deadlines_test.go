@@ -38,7 +38,7 @@ func TestDetectChange(t *testing.T) {
 				"distbuild/pkg/tarstream/stream.go",
 				"README.md",
 			},
-			changedTasks: []string{"sum", "tarstreamtest"},
+			changedTasks: []string{"[HW] Dist Build Blocks/tarstreamtest", "sum"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
