@@ -1,0 +1,424 @@
+Low Level Programming и Go Runtime Internals
+Лекция 13
+
+Максим Иванов
+
+* Low Level Programming
+
+* package unsafe
+
+  import "unsafe"
+
+  fmt.Println(unsafe.Sizeof(float64(0))) // "8"
+
+- `unsafe` выглядит как обычный пакет
+- Но реализован в компиляторе
+
+* package unsafe
+
+  type Pointer *ArbitraryType
+
+- Два преобразования
+
+  *T -> unsafe.Pointer
+  unsafe.Pointer -> *T
+
+- `unsafe.Pointer` - это _настоящий_ `void*`
+
+  func Float64bits(f float64) uint64 {
+      return *(*uint64)(unsafe.Pointer(&f))
+  }
+
+* unsafe.Pointer
+
+.code unsafeptr/main.go /var/,/42/
+
+Действия с указателями должны выполняться *атомарно*.
+
+.code unsafeptr/main.go /\+wrong/,/\-wrong/
+
+Иначе сборщик мусора освободит память используемого объекта.
+
+  pT := uintptr(unsafe.Pointer(new(T))) // NOTE: wrong!
+
+* unsafe tricks
+
+  // A Builder is used to efficiently build a string using Write methods.
+  // It minimizes memory copying. The zero value is ready to use.
+  // Do not copy a non-zero Builder.
+  type Builder struct {
+      buf  []byte
+  }
+
+  // String returns the accumulated string.
+  func (b *Builder) String() string {
+      return *(*string)(unsafe.Pointer(&b.buf))
+  }
+
+  // *-----*-----*-----*
+  // * ptr * len * cap * // []byte
+  // *-----*-----*-----*
+  //
+  // *-----*-----*
+  // * ptr * len *       // string
+  // *-----*-----*
+
+* Чем опасно изменить один байт строки?
+
+Создадим строку `s := strings.Clone("cat")` и вызовем `changeFirstByte(s)`. У этой копии свои три байта.
+
+.code stringkey/main.go /func changeFirstByte/,/^}/
+
+`unsafe.StringData` даёт адрес первого байта. Срез `b` смотрит на те же байты, что и строка `s`.
+
+Что теперь прочитает код, которому мы раньше передали `s`? Где такая запись может сломать программу?
+
+* Если строка уже стала ключом map
+
+.code stringkey/main.go /func main/,/^}/
+
+    $ go run ./stringkey
+    bat
+    bat
+
+В таблицу добавили `cat` и `bat`. После записи через срез в памяти остались две записи, но теперь у обеих ключ `bat`. Уникальность ключей нарушена.
+
+* cgo
+
+- cgo - расширение go для работы с C
+- Выглядит как go
+- Код должен подчиняться строгим правилам https://pkg.go.dev/cmd/cgo
+
+* cgo
+
+.code bzip/bzip2.c /include/,/^}/
+
+* cgo
+
+.code bzip/bzip2.go /package/,/import/
+
+.code bzip/bzip2.go /type writer/,/^}/
+
+* cgo
+
+.code bzip/bzip2.go /type writer/,/^}/
+
+.code bzip/bzip2.go /func NewWriter/,/^}/
+
+* cgo
+
+.code bzip/bzip2.go /func .* Write/,/^}/
+
+* Как C получает доступ к памяти Go
+
+У Go и C разные кучи в одном процессе. Буферами Go управляет GC. Память для `bz_stream` выделяет C через `calloc` и освобождает через `free`.
+
+Чтобы обратиться к буферу Go, функции C нужен его адрес. Поэтому `Write` передаёт в `bz2compress` адрес входа `&data[0]` и адрес результата `&w.outbuf`. Пока идёт вызов, Go сохраняет оба буфера по тем же адресам.
+
+В этом примере C может пользоваться адресами только до возврата. Поэтому в конце она очищает два поля в `bz_stream`.
+
+.code bzip/bzip2.c /s->next_in = s->next_out = NULL;/
+
+Сжатые байты остаются в `w.outbuf`. Go тут же передаёт их в `w.w.Write`. Сборщик сможет освободить память позже, когда `writer` и его буфер станут недоступны программе.
+
+* syscall
+
+- syscall заморожен
+- x/sys/unix содержит актуальные реализации системных вызовов
+- Пакет syscall предоставляет низкоуровневый интерфейс к системным вызовам
+
+* syscall example
+
+.code syscall/main.go /Getpid/,/Getgid/
+
+Запишем сообщение в файл через дескриптор `fd`, полученный от `syscall.Open`.
+
+.code syscall/main.go /data :=/,/Written %d/
+
+    $ go run ./syscall
+    Process ID: 12345
+    User ID: 501, Group ID: 20
+    Written 20 bytes
+
+* x/sys/unix example
+
+.code unix/main.go /Getpid/,/Getgid/
+
+Ту же операцию с файлом выполняем через `unix.Open` и `unix.Write`.
+
+.code unix/main.go /data :=/,/Written %d/
+
+    $ cd unix && go run .
+    Process ID: 12346
+    User ID: 501, Group ID: 20
+    Written 23 bytes
+
+* Go Assembly
+
+- Go компилятор генерирует псевдо-ассемблерный код
+- Можно писать функции на ассемблере для оптимизации
+- Синтаксис основан на Plan 9. Набор инструкций зависит от архитектуры процессора.
+- Используется для критичных по производительности участков
+
+* Go Assembly example
+
+`goasm/main.go`
+
+.code goasm/main.go /func add\(/,/^}/
+
+`goasm/add_amd64.s`
+
+.code goasm/add_amd64.s /TEXT/,/RET/
+
+    $ GOARCH=amd64 go run ./goasm
+    10 + 32 = 42
+
+* Как читать Go Assembly на amd64
+
+    ADDQ BX, AX      // Go Assembly
+    add rax, rbx     ; синтаксис Intel
+
+- Обе команды прибавляют `BX` к `AX`. В записи Go результат идёт справа, в Intel — слева. Суффикс `Q` означает 64 бита.
+- `TEXT ·add(SB)` начинает функцию `add` текущего Go-пакета.
+- `$0-24` — 0 байт для локальных данных и 24 байта для двух аргументов и результата.
+- `FP` — псевдорегистр. Через `a+0(FP)` и `b+8(FP)` читаем аргументы, в `ret+16(FP)` записываем сумму.
+
+* Go Runtime Internals
+
+* Go runtime
+
+- Compiler
+- GC
+- Scheduler
+
+* Compiler
+
+- Inlining
+- Escape Analysis `-m=1` `-m=2`
+- Bounds Check Elimination
+- Call ABI
+- ASM
+
+* Compiler Inlining
+
+.code inline/main.go
+
+    $ go build -o /dev/null -gcflags=-m=1 ./inline/
+    # hse-go/lectures/13-lowlevel/inline
+    inline/main.go:7:6: can inline F
+    inline/main.go:11:6: can inline main
+    inline/main.go:12:11: inlining call to F
+
+[[https://godbolt.org/][Compiler Explorer (godbolt.org)]] - можно посмотреть ассемблерный код Go
+
+* Inline и stacktrace
+
+Компилятор встроил вызов `inlined` в `main`. Посмотрим на соответствующий фрагмент стека.
+
+.code stacktrace/main.go /func inlined/,/^}/
+
+    $ go run ./stacktrace
+    main.showStack
+        .../stacktrace/main.go:15
+    main.inlined
+        .../stacktrace/main.go:9
+    main.main
+        .../stacktrace/main.go:29
+
+* Compiler Escape Analysis
+
+.code escape/main.go /var g/,/^}/
+
+В выводе Go 1.27 найдём строки про срез и значение, присвоенное `g`.
+
+    $ go build -o /dev/null -gcflags=-m=2 ./escape/
+    escape/main.go:15:6:     from g = p1 (assign) at escape/main.go:15:4
+    escape/main.go:8:12: make([]byte, 10) does not escape
+    escape/main.go:15:6: p1 escapes to heap
+
+* Compiler Bounds Check Elimination
+
+.code bce/main.go
+
+* GC
+
+- Finalizer
+- Knobs `GOGC`
+- sync.Pool
+- STW
+- Mark Assist
+- Write Barrier
+- Stack Growth
+
+* GC Finalizer
+
+Финализатор — функция, которую runtime может вызвать после того, как объект станет недостижимым.
+
+.code finalizer/forgotten/main.go /func openFile/,/^}/
+
+Что мы узнаем о файле, если программа напечатает его имя и завершится?
+
+* Finalizer: забыли закрыть файл
+
+.code finalizer/forgotten/main.go /func main/,/^}/
+
+    $ go run ./finalizer/forgotten
+    Opened file: /dev/null
+    Opened file: /dev/null
+    Opened file: /dev/null
+    Done
+
+Вывод подтверждает открытие трёх файлов. Момент закрытия здесь не наблюдается.
+Чтобы освободить дескриптор в нужный момент, вызовите `Close` явно.
+
+* GC Finalizer
+
+.code gc/main.go /type entry/,/^}/
+
+`main` вызывает `register()`, затем `runtime.GC()` и печатает `Done`. Один из запусков:
+
+    $ go run ./gc
+    Finalized: cache
+    Done
+
+`runtime.GC()` дожидается сборки. Финализатор выполняется отдельно и может не успеть до выхода.
+
+* Finalizer: SetFinalizer в os.File
+
+`os.File` в Go 1.27 на Unix регистрирует финализатор для внутреннего объекта файла.
+В учебной обёртке первый файл остаётся без явного закрытия, второй закрывает `main`.
+
+.code finalizer/with_finalizer.go /ff :=/,/^\s*\}\)/
+
+Один из запусков:
+
+    $ go run ./finalizer
+    Explicit close: /dev/null
+    Finalizer: closing /dev/null
+
+* Finalizer: отмена при Close
+
+Метод обёртки снимает финализатор перед закрытием файла:
+
+.code finalizer/with_finalizer.go /func .* Close/,/^}/
+
+После явного закрытия сборщик мусора уже не будет планировать этот финализатор.
+
+* GC Knobs
+
+- `GOGC` задаёт запас для новых выделений, по которому runtime рассчитывает целевой размер кучи.
+- `GOMEMLIMIT` задаёт мягкий предел памяти, которой управляет Go.
+
+* GC Trigger
+
+.image gogc.png _ 800
+
+Упрощённая схема при `GOGC=100`: объём корней мал по сравнению с живой кучей.
+Сборщик начинает работу заранее, чтобы успеть к целевому размеру кучи.
+
+* GOGC - что это?
+
+`GOGC` задаёт запас для новых выделений в процентах от объёма живой кучи и корней GC.
+В корни входят стеки горутин и глобальные указатели.
+
+    цель = живая куча + (живая куча + корни) × GOGC / 100
+
+После сборки живы 8 МиБ, корни занимают 2 МиБ. Без ограничения памяти:
+
+- `GOGC=100` (по умолчанию) даёт цель 8 + 10 = 18 МиБ.
+- `GOGC=50` даёт цель 8 + 5 = 13 МиБ.
+- `GOGC=200` даёт цель 8 + 20 = 28 МиБ.
+
+* GOMEMLIMIT
+
+С Go 1.19 добавлен `GOMEMLIMIT` - мягкий лимит памяти:
+
+- `GOMEMLIMIT=1GiB` задаёт ориентир 1 ГиБ. Сюда входят куча, стеки и другие данные runtime.
+- При приближении к лимиту runtime может снизить цель для кучи и запускать GC чаще.
+- `GOGC=off` отключает запуск по росту кучи. Лимит памяти и вызов `runtime.GC()` по-прежнему могут запустить сборку.
+- Полезно в контейнерах с ограниченной памятью
+
+Пример: `GOGC=100 GOMEMLIMIT=2GiB ./myapp`
+
+* GC Sync Pool
+
+.code pool/main.go /START OMIT/,/END OMIT/
+
+`main` берёт декодер из пула, декодирует `476f` в его буфер и печатает результат. Затем `defer d.Close()` возвращает декодер в пул.
+
+    $ go run ./pool
+    Go
+
+* GC Mark & Sweep
+
+.image mark.png _ 900
+.image sweep.png _ 900
+
+* Concurrent GC
+
+.image concurrentgc.png _ 900
+
+* GC: Concurrent, не STW!
+
+Основная часть маркировки идёт одновременно с программой. На границах фаз runtime ненадолго останавливает все горутины приложения. Это пауза stop-the-world (STW).
+
+- Перед маркировкой runtime завершает очистку предыдущего цикла и включает барьер записи.
+- В конце маркировки runtime снова останавливает приложение и готовит переход к очистке.
+- Длительность пауз можно измерить для конкретной программы через `go tool trace`.
+
+* GC: Mark Assist & Write Barrier
+
+*Mark Assist* - горутины помогают GC во время аллокаций:
+- Если программа аллоцирует слишком быстро, горутина останавливается
+- Помогает GC маркировать объекты чтобы не отстать
+- Так темп маркировки учитывает скорость выделения памяти
+
+*Write Barrier* - проверка при записи указателя:
+- Отслеживает изменения между объектами во время concurrent GC
+- Включается только во время фазы маркировки
+- Дополнительная работа приходится на записи указателей во время маркировки
+
+* Stack Growth
+
+Go стеки растут динамически:
+
+- Начальный размер стека: 2KB (очень мало!)
+- При переполнении: выделяется новый стек (в 2 раза больше), копируется содержимое
+- Stack shrinking: уменьшение стека когда он слишком большой
+- Позволяет иметь миллионы горутин с минимальным overhead
+
+* Scheduler
+
+- G, M, P model
+- Global Run Queue, Local Run Queue
+- Knobs `GOMAXPROCS`
+- cgo & system call
+- runtime.LockOSThread
+
+* Go Scheduler
+
+.image gmp.png _ 600
+
+* runtime
+
+- stacktraces
+- mem stats
+- runtime/debug
+- gc stats
+
+* Tools
+
+- delve
+- gdb
+- runtime/pprof
+- net/http/pprof
+
+* net/http/pprof
+
+.code pprof/main.go /START OMIT/,/END OMIT/
+
+* pprof model
+
+- profile.pb.gz - list of samples
+- sample = stack + tags + counters
+- pprof = filter + visualize samples
